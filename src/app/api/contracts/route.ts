@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { DEFAULT_CONTRACT_TEMPLATE, leadToContractFields } from "@/lib/contracts/template";
+import {
+  DEFAULT_CONTRACT_TEMPLATE,
+  ensureConsumptionDiffClause,
+  leadToContractFields,
+} from "@/lib/contracts/template";
 import { z } from "zod";
 
 export const dynamic = "force-dynamic";
@@ -26,12 +30,22 @@ async function getDefaultTemplateBody(
 ) {
   const { data } = await supabase
     .from("contract_templates")
-    .select("body")
+    .select("id, body")
     .eq("user_id", userId)
     .eq("is_default", true)
     .maybeSingle();
 
-  if (data?.body) return data.body;
+  if (data?.body) {
+    const synced = ensureConsumptionDiffClause(data.body);
+    if (synced !== data.body) {
+      await supabase
+        .from("contract_templates")
+        .update({ body: synced, updated_at: new Date().toISOString() })
+        .eq("id", data.id)
+        .eq("user_id", userId);
+    }
+    return synced;
+  }
 
   await supabase.from("contract_templates").insert({
     user_id: userId,
@@ -127,7 +141,11 @@ export async function POST(request: NextRequest) {
     "julho", "agosto", "setembro", "outubro", "novembro", "dezembro",
   ];
 
-  await getDefaultTemplateBody(supabase, user.id);
+  // Todo contrato novo já nasce com cópia do modelo — editar/salvar não “some”.
+  const defaultBody = await getDefaultTemplateBody(supabase, user.id);
+  const initialBody = payload.body_override?.trim()
+    ? ensureConsumptionDiffClause(payload.body_override)
+    : defaultBody;
 
   const { data, error } = await supabase
     .from("contracts")
@@ -143,7 +161,7 @@ export async function POST(request: NextRequest) {
       event_time: payload.event_time ?? null,
       package_description: payload.package_description ?? null,
       contract_value: payload.contract_value ?? null,
-      body_override: payload.body_override ?? null,
+      body_override: initialBody,
       signature_city: payload.signature_city ?? "Fortaleza/CE",
       signature_day: String(now.getDate()).padStart(2, "0"),
       signature_month: months[now.getMonth()],

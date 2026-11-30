@@ -1,5 +1,35 @@
 import { formatCPF, formatPhoneBR } from "@/lib/utils";
 
+/** Texto da cláusula 5.3 (quantidade consumida inferior à contratada). */
+export const CONSUMPTION_DIFF_CLAUSE =
+  "5.3. Caso a quantidade consumida seja inferior à quantidade contratada, a CONTRATADA entregará a diferença ao CONTRATANTE.";
+
+/**
+ * Garante a cláusula 5.3 no corpo do contrato/modelo.
+ * Idempotente: se o texto já existir, não altera.
+ */
+export function ensureConsumptionDiffClause(body: string): string {
+  if (!body) return body;
+  if (/quantidade consumida seja inferior/i.test(body)) return body;
+
+  const marker =
+    "5.2. Será permitido apenas acréscimo de itens, mediante disponibilidade e ajuste de valores.";
+  if (body.includes(marker)) {
+    return body.replace(marker, `${marker}\n\n${CONSUMPTION_DIFF_CLAUSE}`);
+  }
+
+  // Fallback: insere antes da cláusula de bebidas, se existir.
+  const drinks = "CLÁUSULA 6 — SOBRE AS BEBIDAS";
+  if (body.includes(drinks)) {
+    return body.replace(
+      drinks,
+      `${CONSUMPTION_DIFF_CLAUSE}\n\n⸻\n\n${drinks}`
+    );
+  }
+
+  return `${body.trim()}\n\n⸻\n\nCLÁUSULA ADICIONAL — QUANTIDADE CONSUMIDA\n\n${CONSUMPTION_DIFF_CLAUSE}\n`;
+}
+
 export const DEFAULT_CONTRACT_TEMPLATE = `CONTRATO DE PRESTAÇÃO DE SERVIÇOS
 
 {{CONTRATADA_NOME}}
@@ -58,6 +88,8 @@ CLÁUSULA 5 — ALTERAÇÕES NO PACOTE
 5.1. Após a contratação, não será permitida a diminuição de itens ou redução do pacote contratado.
 
 5.2. Será permitido apenas acréscimo de itens, mediante disponibilidade e ajuste de valores.
+
+5.3. Caso a quantidade consumida seja inferior à quantidade contratada, a CONTRATADA entregará a diferença ao CONTRATANTE.
 
 ⸻
 

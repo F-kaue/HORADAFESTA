@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { DEFAULT_CONTRACT_TEMPLATE } from "@/lib/contracts/template";
+import {
+  DEFAULT_CONTRACT_TEMPLATE,
+  ensureConsumptionDiffClause,
+} from "@/lib/contracts/template";
 
 export const dynamic = "force-dynamic";
 
@@ -10,12 +13,23 @@ async function ensureDefaultTemplate(
 ) {
   const { data: existing } = await supabase
     .from("contract_templates")
-    .select("id")
+    .select("id, body")
     .eq("user_id", userId)
     .eq("is_default", true)
     .maybeSingle();
 
-  if (existing) return existing;
+  if (existing) {
+    const synced = ensureConsumptionDiffClause(existing.body ?? "");
+    if (synced && synced !== existing.body) {
+      await supabase
+        .from("contract_templates")
+        .update({ body: synced, updated_at: new Date().toISOString() })
+        .eq("id", existing.id)
+        .eq("user_id", userId);
+      return { ...existing, body: synced };
+    }
+    return existing;
+  }
 
   const { data, error } = await supabase
     .from("contract_templates")

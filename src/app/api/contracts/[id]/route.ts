@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import {
+  DEFAULT_CONTRACT_TEMPLATE,
+  ensureConsumptionDiffClause,
+} from "@/lib/contracts/template";
 import { z } from "zod";
 
 export const dynamic = "force-dynamic";
@@ -46,15 +50,40 @@ export async function GET(
 
   const { data: template } = await supabase
     .from("contract_templates")
-    .select("body")
+    .select("id, body")
     .eq("user_id", user.id)
     .eq("is_default", true)
     .maybeSingle();
 
+  let templateBody = template?.body ?? DEFAULT_CONTRACT_TEMPLATE;
+  templateBody = ensureConsumptionDiffClause(templateBody);
+  if (template?.id && template.body !== templateBody) {
+    await supabase
+      .from("contract_templates")
+      .update({ body: templateBody, updated_at: new Date().toISOString() })
+      .eq("id", template.id)
+      .eq("user_id", user.id);
+  }
+
+  // Contratos já personalizados também recebem a cláusula 5.3 se ainda não tiverem.
+  let bodyOverride = data.body_override as string | null;
+  if (bodyOverride) {
+    const syncedOverride = ensureConsumptionDiffClause(bodyOverride);
+    if (syncedOverride !== bodyOverride) {
+      bodyOverride = syncedOverride;
+      await supabase
+        .from("contracts")
+        .update({ body_override: syncedOverride, updated_at: new Date().toISOString() })
+        .eq("id", id)
+        .eq("user_id", user.id);
+    }
+  }
+
   return NextResponse.json({
     ...data,
+    body_override: bodyOverride,
     contract_value: data.contract_value != null ? Number(data.contract_value) : null,
-    template_body: template?.body ?? null,
+    template_body: templateBody,
   });
 }
 
@@ -75,9 +104,17 @@ export async function PATCH(
   }
 
   const updates: Record<string, unknown> = {
-    ...parsed.data,
     updated_at: new Date().toISOString(),
   };
+
+  for (const [key, value] of Object.entries(parsed.data)) {
+    if (value !== undefined) updates[key] = value;
+  }
+
+  // Garante a cláusula 5.3 quando o texto personalizado é salvo.
+  if (typeof updates.body_override === "string" && updates.body_override.trim()) {
+    updates.body_override = ensureConsumptionDiffClause(updates.body_override);
+  }
 
   if (parsed.data.status === "enviado") {
     updates.sent_at = new Date().toISOString();
