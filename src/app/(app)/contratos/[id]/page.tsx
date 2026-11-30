@@ -47,10 +47,8 @@ type ContractDetail = ContractRecord & { template_body: string | null };
 
 export default function ContratoDetailPage({ params }: { params: { id: string } }) {
   const [contract, setContract] = useState<ContractDetail | null>(null);
-  const [templateBody, setTemplateBody] = useState(DEFAULT_CONTRACT_TEMPLATE);
-  /** Texto deste contrato (sempre o que aparece no editor após personalizar). */
+  /** Texto editável DESTE contrato — sempre gravado em body_override no Salvar. */
   const [contractBody, setContractBody] = useState(DEFAULT_CONTRACT_TEMPLATE);
-  const [useCustomBody, setUseCustomBody] = useState(true);
   const [branding, setBranding] = useState({
     businessName: "Hora da Festa",
     cnpj: null as string | null,
@@ -60,6 +58,8 @@ export default function ContratoDetailPage({ params }: { params: { id: string } 
   const [uploading, setUploading] = useState(false);
   const [showCancel, setShowCancel] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  /** Evita perder digitação se o load assíncrono chegar depois. */
+  const dirtyRef = useRef(false);
 
   const [contratanteName, setContratanteName] = useState("");
   const [contratanteCpf, setContratanteCpf] = useState("");
@@ -75,24 +75,16 @@ export default function ContratoDetailPage({ params }: { params: { id: string } 
   const [signatureYear, setSignatureYear] = useState("");
   const [notes, setNotes] = useState("");
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    const res = await fetch(`/api/contracts/${params.id}`, { cache: "no-store" });
-    const data = await res.json();
-    if (!res.ok) {
-      toast.error("Contrato não encontrado");
-      setLoading(false);
-      return;
-    }
+  const applyPayload = useCallback((data: ContractDetail & { template_body?: string | null }) => {
     setContract(data);
     const shared = data.template_body ?? DEFAULT_CONTRACT_TEMPLATE;
-    setTemplateBody(shared);
-    // Sempre edita o texto DESTE contrato: override salvo ou cópia do modelo.
-    const ownBody = (data.body_override && String(data.body_override).trim())
-      ? data.body_override
-      : shared;
-    setContractBody(ownBody);
-    setUseCustomBody(true);
+    const ownBody =
+      data.body_override && String(data.body_override).trim()
+        ? String(data.body_override)
+        : shared;
+    if (!dirtyRef.current) {
+      setContractBody(ownBody);
+    }
     setContratanteName(data.contratante_name ?? "");
     setContratanteCpf(maskCPF(data.contratante_cpf ?? ""));
     setContratantePhone(maskPhoneBR(data.contratante_phone ?? ""));
@@ -108,8 +100,21 @@ export default function ContratoDetailPage({ params }: { params: { id: string } 
     setSignatureMonth(data.signature_month ?? "");
     setSignatureYear(data.signature_year ?? "");
     setNotes(data.notes ?? "");
+  }, []);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    const res = await fetch(`/api/contracts/${params.id}`, { cache: "no-store" });
+    const data = await res.json();
+    if (!res.ok) {
+      toast.error("Contrato não encontrado");
+      setLoading(false);
+      return;
+    }
+    dirtyRef.current = false;
+    applyPayload(data);
     setLoading(false);
-  }, [params.id]);
+  }, [params.id, applyPayload]);
 
   useEffect(() => {
     load();
@@ -163,87 +168,81 @@ export default function ContratoDetailPage({ params }: { params: { id: string } 
     ]
   );
 
-  const activeTemplate = useCustomBody ? contractBody : templateBody;
-
-  const toggleCustomBody = (enabled: boolean) => {
-    if (enabled) {
-      setContractBody((prev) => (prev.trim() ? prev : templateBody));
-      setUseCustomBody(true);
-      return;
-    }
-    // Voltar ao modelo padrão (só visual até Salvar — aí limpa o override).
-    setUseCustomBody(false);
-  };
+  const buildSavePayload = (extra: Record<string, unknown> = {}) => ({
+    contratante_name: contratanteName || null,
+    contratante_cpf: contratanteCpf || null,
+    contratante_phone: contratantePhone || null,
+    event_address: eventAddress || null,
+    event_date: eventDate || null,
+    event_time: eventTime || null,
+    package_description: packageDescription || null,
+    contract_value: contractValue ? parseCurrencyBRL(contractValue) : null,
+    // Sempre persiste o texto da tela neste contrato.
+    body_override: contractBody,
+    signature_city: signatureCity,
+    signature_day: signatureDay || null,
+    signature_month: signatureMonth || null,
+    signature_year: signatureYear || null,
+    notes: notes || null,
+    ...extra,
+  });
 
   const save = async () => {
     setSaving(true);
     try {
-      // REGRA: o que está na tela grava neste contrato.
-      // - Personalizado ligado → salva contractBody em body_override
-      // - Desligado → limpa body_override e usa o modelo compartilhado
-      const bodyToPersist = useCustomBody ? contractBody : null;
-
+      const payload = buildSavePayload();
       const res = await fetch(`/api/contracts/${params.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contratante_name: contratanteName || null,
-          contratante_cpf: contratanteCpf || null,
-          contratante_phone: contratantePhone || null,
-          event_address: eventAddress || null,
-          event_date: eventDate || null,
-          event_time: eventTime || null,
-          package_description: packageDescription || null,
-          contract_value: contractValue ? parseCurrencyBRL(contractValue) : null,
-          body_override: bodyToPersist,
-          signature_city: signatureCity,
-          signature_day: signatureDay || null,
-          signature_month: signatureMonth || null,
-          signature_year: signatureYear || null,
-          notes: notes || null,
-        }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         toast.error(data.error || "Erro ao salvar");
         return;
       }
-      toast.success("Contrato salvo");
-      await load();
+
+      // Confirma no servidor que o texto ficou gravado.
+      const check = await fetch(`/api/contracts/${params.id}`, { cache: "no-store" });
+      const fresh = await check.json();
+      if (!check.ok) {
+        toast.error("Salvou, mas não consegui reler o contrato");
+        return;
+      }
+
+      const saved = String(fresh.body_override ?? "");
+      const probe = contractBody.trim().slice(-60);
+      if (!saved || (probe.length > 8 && !saved.includes(probe.slice(0, 30)))) {
+        toast.error("O texto não ficou gravado no servidor. Tente de novo.");
+        console.error("body_override mismatch", {
+          sentLen: contractBody.length,
+          savedLen: saved.length,
+          probe: probe.slice(0, 30),
+        });
+        return;
+      }
+
+      dirtyRef.current = false;
+      applyPayload(fresh);
+      toast.success("Contrato salvo — texto gravado");
     } finally {
       setSaving(false);
     }
   };
 
   const markSent = async () => {
-    // Salva o texto atual antes de marcar enviado (evita perder cláusula).
     setSaving(true);
     try {
       const res = await fetch(`/api/contracts/${params.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          status: "enviado",
-          body_override: useCustomBody ? contractBody : null,
-          contratante_name: contratanteName || null,
-          contratante_cpf: contratanteCpf || null,
-          contratante_phone: contratantePhone || null,
-          event_address: eventAddress || null,
-          event_date: eventDate || null,
-          event_time: eventTime || null,
-          package_description: packageDescription || null,
-          contract_value: contractValue ? parseCurrencyBRL(contractValue) : null,
-          signature_city: signatureCity,
-          signature_day: signatureDay || null,
-          signature_month: signatureMonth || null,
-          signature_year: signatureYear || null,
-          notes: notes || null,
-        }),
+        body: JSON.stringify(buildSavePayload({ status: "enviado" })),
       });
       if (!res.ok) {
         toast.error("Erro ao atualizar");
         return;
       }
+      dirtyRef.current = false;
       toast.success("Marcado como enviado");
       await load();
     } finally {
@@ -252,7 +251,7 @@ export default function ContratoDetailPage({ params }: { params: { id: string } 
   };
 
   const downloadPdf = async () => {
-    const body = buildPdfBody(activeTemplate, variables);
+    const body = buildPdfBody(contractBody, variables);
     await exportContractPdf({
       filename: `contrato-${contratanteName || "cliente"}`.replace(/\s+/g, "-").toLowerCase(),
       businessName: branding.businessName,
@@ -450,32 +449,17 @@ export default function ContratoDetailPage({ params }: { params: { id: string } 
 
             <TabsContent value="texto" className="mt-4 space-y-4">
               <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 p-3 text-xs text-emerald-950">
-                <p className="font-semibold">Editar e salvar cláusulas</p>
+                <p className="font-semibold">Texto deste contrato</p>
                 <p className="mt-1 leading-relaxed">
-                  Altere o texto abaixo e clique em <strong>Salvar</strong> no topo. A alteração fica
-                  gravada neste contrato. A cláusula 5.3 (diferença de quantidade consumida) já
-                  entra no modelo padrão.
+                  Edite aqui e clique em <strong>Salvar</strong> no topo. O texto fica gravado neste
+                  contrato (incluindo cláusulas extras). A 5.3 de diferença de consumo já vem no
+                  modelo.
                 </p>
               </div>
-              <label className="flex items-start gap-2 text-sm font-semibold">
-                <input
-                  type="checkbox"
-                  checked={useCustomBody}
-                  onChange={(e) => toggleCustomBody(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 accent-primary"
-                />
-                <span>
-                  Usar texto personalizado neste contrato
-                  <span className="mt-0.5 block text-xs font-normal text-muted-foreground">
-                    Deixe marcado para suas cláusulas não sumirem. Desmarque só se quiser voltar ao
-                    modelo padrão da casa.
-                  </span>
-                </span>
-              </label>
               <Textarea
-                value={activeTemplate}
+                value={contractBody}
                 onChange={(e) => {
-                  setUseCustomBody(true);
+                  dirtyRef.current = true;
                   setContractBody(e.target.value);
                 }}
                 rows={18}
@@ -508,17 +492,15 @@ export default function ContratoDetailPage({ params }: { params: { id: string } 
                 variant="outline"
                 size="sm"
                 onClick={async () => {
-                  const body = activeTemplate;
                   const res = await fetch("/api/contract-templates", {
                     method: "PATCH",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ body }),
+                    body: JSON.stringify({ body: contractBody }),
                   });
                   if (!res.ok) {
                     toast.error("Erro ao salvar modelo padrão");
                     return;
                   }
-                  setTemplateBody(body);
                   toast.success("Modelo padrão atualizado para novos contratos");
                 }}
               >
@@ -604,7 +586,7 @@ export default function ContratoDetailPage({ params }: { params: { id: string } 
             Pré-visualização
           </p>
           <ContractPreview
-            template={activeTemplate}
+            template={contractBody}
             variables={variables}
             businessName={branding.businessName}
             cnpj={branding.cnpj}

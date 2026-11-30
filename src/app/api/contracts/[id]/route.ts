@@ -111,6 +111,11 @@ export async function PATCH(
     if (value !== undefined) updates[key] = value;
   }
 
+  // null no body_override costumava apagar o texto (bug da UI antiga). Ignora limpeza por null.
+  if (updates.body_override === null) {
+    delete updates.body_override;
+  }
+
   // Garante a cláusula 5.3 quando o texto personalizado é salvo.
   if (typeof updates.body_override === "string" && updates.body_override.trim()) {
     updates.body_override = ensureConsumptionDiffClause(updates.body_override);
